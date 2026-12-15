@@ -4,6 +4,7 @@ on:
   push:
     branches:
       - main
+      - lab-task-2
 
 jobs:
   code_analysis_and_tests:
