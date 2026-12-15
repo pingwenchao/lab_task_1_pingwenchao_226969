@@ -1,6 +1,8 @@
-# GeoPhoto — SSW3401 Lab Task 1
+# GeoPhoto Cloud — SSW3401 Lab Task 1 & Lab Task 2
 
-A Flutter mobile application designed following **Apple Human Interface Guidelines (iOS 18+)** that integrates device camera capture, asynchronous GPS telemetry, graceful runtime permission handling, offline local caching, and an automated CI/CD deployment pipeline to Firebase App Distribution.
+A Flutter mobile application following **Apple Human Interface Guidelines (iOS 18+)** that combines:
+- **Lab Task 1:** Camera capture, asynchronous GPS telemetry, live GPS stream, runtime permission handling, offline local caching (`SharedPreferences` + `path_provider`), and GitHub Actions CI/CD to Firebase App Distribution.
+- **Lab Task 2 (Option B — 100% Free Spark Plan):** Reactive Firebase Email/Password Authentication (`authStateChanges()`), Cloud Firestore real-time CRUD (`geo_logs` collection), async loading states, and user-friendly error handling.
 
 - **Course:** SSW3401 Mobile Application Development
 - **Student:** Ping Wenchao (`226969`)
@@ -8,46 +10,46 @@ A Flutter mobile application designed following **Apple Human Interface Guidelin
 
 ---
 
-## Key Features
+## Lab Task 2 Features (Firebase Auth + Cloud Firestore CRUD)
 
-### 1. Apple HIG UI & Interaction
-- **Light & OLED Dark Mode:** System-styled theme toggle persisted locally via `SharedPreferences`.
-- **Responsive Zero-Overflow Layout:** Built with `CustomScrollView`, `SliverAppBar`, `Row`, `Column`, `Container`, `Image`, and frosted-glass floating action bars.
-- **Full-Screen Photo Viewer:** Smooth `Hero` transition with `InteractiveViewer` supporting pinch-to-zoom and drag gestures.
-- **Control Center Permission Pills:** Live `Camera` and `Location` status indicators with one-tap permission request or Settings redirection.
-
-### 2. Device Sensors & Permission Handling
-- **Camera & GPS Integration:** Captures photos via `image_picker` and acquires asynchronous GPS telemetry (`Latitude`, `Longitude`, `Altitude`, `Accuracy`, `Speed`) using `geolocator` with timeout and offline last-known fallback.
-- **Live GPS Tracking:** Toggleable real-time coordinate stream via `CupertinoSwitch` using tabular numeric figures to prevent layout jitter.
-- **Graceful Location Denial Handling:** If the user denies location permission, the app does **not** crash. Instead, it displays a non-blocking orange warning banner with a direct **Settings** shortcut, allows the photo to be captured and saved offline, and records the GPS status as `Location Permission Denied`.
-
-### 3. Offline Persistence & Caching
-- **Multi-Photo History Gallery:** Stores a serialized JSON list of `GeoPhotoRecord` entries in `SharedPreferences` alongside permanent image files copied to the app documents directory via `path_provider`.
-- **Automatic Startup Restoration:** Restores the latest photo, full history filmstrip, GPS telemetry, custom photo notes, and theme preference automatically inside `initState()`—even offline after force-closing the app.
-- **Storage & Cache Inspector:** Collapsible panel displaying cache engine status, local file path, file size, and record count.
+1. **Reactive Firebase Authentication Gateway (`lib/pages/auth_page.dart`, `lib/services/auth_service.dart`):**
+   - Email/Password registration (with Display Name), sign-in, password reset email, and sign-out.
+   - `AuthGate` listens to `FirebaseAuth.instance.authStateChanges()` so UI transitions automatically on login/logout without manual navigation or refresh.
+   - Displays the authenticated user's **Firebase UID** (with one-tap copy) to verify against Firebase Authentication Console.
+2. **Real-Time Cloud Firestore CRUD (`lib/pages/cloud_feed_page.dart`, `lib/services/firestore_service.dart`):**
+   - Streams user-scoped documents in real time from the `geo_logs` collection via `StreamBuilder`.
+   - Supports full **Create**, **Read (real-time stream)**, **Update**, and **Delete** operations, plus category filters and one-tap sync from Lab 1's GeoPhoto tab.
+3. **Async States & Error Handling:**
+   - Displays `CupertinoActivityIndicator` loading spinners during auth submission, Firestore stream loading, create/update writes, and deletes.
+   - Maps `FirebaseAuthException` and `FirebaseException` codes to clear, non-crashing banners and floating pill notifications.
 
 ---
 
-## CI/CD Pipeline (GitHub Actions → Firebase App Distribution)
+## Firebase Console Setup (Reuse Existing Project)
 
-Every push to the `main` branch automatically triggers `.github/workflows/firebase_deploy.yml` with a two-job workflow:
-
-1. **Job 1 — `Code Analysis & Tests`**
-    - Runs `flutter pub get`
-    - Runs static analysis (`flutter analyze --no-fatal-infos`)
-    - Executes automated widget tests (`flutter test`)
-2. **Job 2 — `Build & Deploy to Firebase App Distribution`** *(runs only after Job 1 succeeds)*
-    - Sets up Java 21 LTS and stable Flutter SDK
-    - Builds release APK with auto-incremented build number (`--build-number=${{ github.run_number }}`)
-    - Uploads APK to Firebase App Distribution using GitHub Secrets (`FIREBASE_APP_ID`, `CREDENTIAL_FILE_CONTENT`)
-    - Automatically attaches commit SHA release notes and distributes to the `testers` group
+1. Open your existing Firebase project (`lab-task-1-pingwenchao-226969`) in Firebase Console.
+2. Go to **Project Settings → Your apps → Android (`com.upm.pingwenchao.lab_task_1_pingwenchao_226969`)** and download `google-services.json` into `android/app/google-services.json`.
+3. Go to **Authentication → Sign-in method** and enable **Email/Password**.
+4. Go to **Firestore Database → Create database** (Standard / Spark free tier) and set Security Rules so authenticated users can read/write their own `geo_logs` documents:
+   ```javascript
+   rules_version = '2';
+   service cloud.firestore {
+     match /databases/{database}/documents {
+       match /geo_logs/{docId} {
+         allow create: if request.auth != null && request.resource.data.uid == request.auth.uid;
+         allow read, update, delete: if request.auth != null && resource.data.uid == request.auth.uid;
+       }
+     }
+   }
+   ```
 
 ---
 
-## Local Setup & Verification
+## Local Verification
 
 ```bash
 flutter pub get
 flutter analyze --no-fatal-infos
 flutter test
 flutter run
+```

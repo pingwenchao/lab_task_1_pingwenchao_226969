@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:ui';
 
+import 'package:firebase_auth/firebase_auth.dart';
+import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -12,8 +14,28 @@ import 'package:path_provider/path_provider.dart';
 import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-void main() {
-  runApp(const MyApp());
+import 'pages/auth_page.dart';
+import 'pages/authenticated_shell.dart';
+import 'services/firestore_service.dart';
+import 'theme/apple_palette.dart';
+
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  bool firebaseReady = false;
+  String? firebaseError;
+  try {
+    await Firebase.initializeApp();
+    firebaseReady = true;
+  } catch (e) {
+    firebaseError =
+        'Firebase initialization failed. Ensure android/app/google-services.json is placed from Firebase Console.\n($e)';
+  }
+  runApp(
+    MyApp(
+      firebaseReady: firebaseReady,
+      firebaseInitError: firebaseError,
+    ),
+  );
 }
 
 /// Data model representing a locally cached photo with GPS telemetry and user note.
@@ -93,37 +115,19 @@ class GeoPhotoRecord {
   }
 }
 
-/// Centralized Apple HIG color palette supporting Light and OLED Dark modes.
-class ApplePalette {
-  final bool isDark;
-
-  const ApplePalette(this.isDark);
-
-  Color get groupedBackground =>
-      isDark ? const Color(0xFF000000) : const Color(0xFFF2F2F7);
-  Color get cardSurface =>
-      isDark ? const Color(0xFF1C1C1E) : const Color(0xFFFFFFFF);
-  Color get secondarySurface =>
-      isDark ? const Color(0xFF2C2C2E) : const Color(0xFFF2F2F7);
-  Color get separator =>
-      isDark ? const Color(0xFF38383A) : const Color(0xFFE5E5EA);
-  Color get primaryText =>
-      isDark ? const Color(0xFFFFFFFF) : const Color(0xFF000000);
-  Color get secondaryText =>
-      isDark ? const Color(0xFF8E8E93) : const Color(0xFF6C6C70);
-  Color get accentBlue =>
-      isDark ? const Color(0xFF0A84FF) : const Color(0xFF007AFF);
-  Color get systemGreen =>
-      isDark ? const Color(0xFF30D158) : const Color(0xFF34C759);
-  Color get systemOrange =>
-      isDark ? const Color(0xFFFF9F0A) : const Color(0xFFFF9500);
-  Color get systemRed =>
-      isDark ? const Color(0xFFFF453A) : const Color(0xFFFF3B30);
-}
-
-/// Root widget managing persisted Light/Dark theme state.
+/// Root widget managing persisted Light/Dark theme state and reactive Firebase Auth routing.
 class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+  final bool firebaseReady;
+  final String? firebaseInitError;
+  final Widget Function(bool isDarkMode, VoidCallback onToggleTheme)?
+      homeBuilderOverride;
+
+  const MyApp({
+    super.key,
+    this.firebaseReady = false,
+    this.firebaseInitError,
+    this.homeBuilderOverride,
+  });
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -161,7 +165,7 @@ class _MyAppState extends State<MyApp> {
     final palette = ApplePalette(_isDarkMode);
 
     return MaterialApp(
-      title: 'GeoPhoto',
+      title: 'GeoPhoto Cloud',
       debugShowCheckedModeBanner: false,
       themeMode: _isDarkMode ? ThemeMode.dark : ThemeMode.light,
       theme: ThemeData(
@@ -182,10 +186,90 @@ class _MyAppState extends State<MyApp> {
         ),
         useMaterial3: true,
       ),
-      home: GeoPhotoHomePage(
-        isDarkMode: _isDarkMode,
-        onToggleTheme: _toggleTheme,
-      ),
+      home: widget.homeBuilderOverride != null
+          ? widget.homeBuilderOverride!(_isDarkMode, _toggleTheme)
+          : AuthGate(
+              isDarkMode: _isDarkMode,
+              onToggleTheme: _toggleTheme,
+              firebaseReady: widget.firebaseReady,
+              firebaseInitError: widget.firebaseInitError,
+            ),
+    );
+  }
+}
+
+/// Reactive Firebase Auth gateway listening to `authStateChanges()`.
+/// Switches UI instantaneously between [AuthPage] and [AuthenticatedShell].
+class AuthGate extends StatelessWidget {
+  final bool isDarkMode;
+  final VoidCallback onToggleTheme;
+  final bool firebaseReady;
+  final String? firebaseInitError;
+
+  const AuthGate({
+    super.key,
+    required this.isDarkMode,
+    required this.onToggleTheme,
+    required this.firebaseReady,
+    this.firebaseInitError,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    if (!firebaseReady) {
+      return AuthPage(
+        isDarkMode: isDarkMode,
+        onToggleTheme: onToggleTheme,
+        firebaseReady: false,
+        firebaseInitError: firebaseInitError,
+      );
+    }
+
+    final palette = ApplePalette(isDarkMode);
+
+    return StreamBuilder<User?>(
+      stream: FirebaseAuth.instance.userChanges(),
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return Scaffold(
+            backgroundColor: palette.groupedBackground,
+            body: Center(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  CupertinoActivityIndicator(
+                    radius: 14,
+                    color: palette.accentBlue,
+                  ),
+                  const SizedBox(height: 12),
+                  Text(
+                    'Restoring Firebase Session...',
+                    style: TextStyle(
+                      fontSize: 14,
+                      color: palette.secondaryText,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
+
+        final user = snapshot.data;
+        if (user != null) {
+          return AuthenticatedShell(
+            user: user,
+            isDarkMode: isDarkMode,
+            onToggleTheme: onToggleTheme,
+          );
+        }
+
+        return AuthPage(
+          isDarkMode: isDarkMode,
+          onToggleTheme: onToggleTheme,
+          firebaseReady: true,
+        );
+      },
     );
   }
 }
@@ -194,11 +278,13 @@ class _MyAppState extends State<MyApp> {
 class GeoPhotoHomePage extends StatefulWidget {
   final bool isDarkMode;
   final VoidCallback onToggleTheme;
+  final Future<void> Function(GeoPhotoRecord record)? onSyncToCloud;
 
   const GeoPhotoHomePage({
     super.key,
     required this.isDarkMode,
     required this.onToggleTheme,
+    this.onSyncToCloud,
   });
 
   @override
@@ -231,6 +317,7 @@ class _GeoPhotoHomePageState extends State<GeoPhotoHomePage>
 
   // UI feedback and inspector states
   bool _isProcessing = false;
+  bool _isSyncingCloud = false;
   bool _isInspectorExpanded = false;
   String? _toastMessage;
   bool _toastIsError = false;
@@ -965,6 +1052,61 @@ class _GeoPhotoHomePageState extends State<GeoPhotoHomePage>
                     // Inset Grouped Photo Note Card
                     if (active != null) ...[
                       _buildNoteCard(palette, active),
+                      if (widget.onSyncToCloud != null) ...[
+                        const SizedBox(height: 12),
+                        SizedBox(
+                          height: 46,
+                          child: OutlinedButton.icon(
+                            onPressed: _isSyncingCloud
+                                ? null
+                                : () async {
+                                    setState(() => _isSyncingCloud = true);
+                                    try {
+                                      await widget.onSyncToCloud!(active);
+                                      _showFloatingPill(
+                                        'Synced GeoPhoto metadata to Firestore',
+                                      );
+                                    } catch (e) {
+                                      _showFloatingPill(
+                                        FirestoreService.friendlyFirestoreError(e),
+                                        isError: true,
+                                      );
+                                    } finally {
+                                      if (mounted) {
+                                        setState(() => _isSyncingCloud = false);
+                                      }
+                                    }
+                                  },
+                            style: OutlinedButton.styleFrom(
+                              foregroundColor: palette.accentBlue,
+                              side: BorderSide(
+                                color: palette.accentBlue.withValues(alpha: 0.45),
+                              ),
+                              backgroundColor: palette.cardSurface,
+                              shape: RoundedRectangleBorder(
+                                borderRadius: BorderRadius.circular(14),
+                              ),
+                            ),
+                            icon: _isSyncingCloud
+                                ? CupertinoActivityIndicator(
+                                    color: palette.accentBlue,
+                                  )
+                                : const Icon(
+                                    CupertinoIcons.cloud_upload_fill,
+                                    size: 18,
+                                  ),
+                            label: Text(
+                              _isSyncingCloud
+                                  ? 'Syncing to Cloud Firestore...'
+                                  : 'Sync Photo & GPS to Cloud Feed',
+                              style: const TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ),
+                      ],
                       const SizedBox(height: 16),
                     ],
 

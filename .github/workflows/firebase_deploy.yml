@@ -53,6 +53,13 @@ jobs:
       - name: Install Dependencies
         run: flutter pub get
 
+      - name: Configure Google Services JSON (if provided via Secrets)
+        if: ${{ secrets.GOOGLE_SERVICES_JSON != '' }}
+        env:
+          GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
+        run: |
+          printf '%s' "$GOOGLE_SERVICES_JSON" > android/app/google-services.json
+
       - name: Build Android Release APK
         run: flutter build apk --release --build-number=${{ github.run_number }}
 
