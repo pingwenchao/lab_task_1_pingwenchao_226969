@@ -552,6 +552,7 @@ class _TtsPageState extends State<TtsPage> {
           ),
           const SizedBox(height: 12),
           DropdownButtonFormField<String>(
+            key: ValueKey(_selectedLanguage),
             initialValue: _selectedLanguage,
             isExpanded: true,
             dropdownColor: palette.cardSurface,
