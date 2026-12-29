@@ -9,9 +9,17 @@ import '../services/auth_service.dart';
 import '../services/firestore_service.dart';
 import '../theme/apple_palette.dart';
 import 'cloud_feed_page.dart';
+import 'quiz_page.dart';
+import 'tts_page.dart';
 
-/// Authenticated workspace shell connecting Lab Task 2 (Cloud Firestore CRUD Feed)
-/// and Lab Task 1 (GeoPhoto Camera + GPS + Offline Cache).
+/// Authenticated workspace shell connecting:
+/// - Tab 0: Lab Task 2 (`CloudFeedPage` — Firebase Auth + Cloud Firestore CRUD)
+/// - Tab 1: Lab Task 1 (`GeoPhotoHomePage` — Camera + GPS + Offline Cache)
+/// - Tab 2: Lab Task 3 (`QuizPage` — Interactive Knowledge Quiz + Read Aloud)
+/// - Tab 3: Lab Task 3 (`TtsPage` — Accessible Text-to-Speech Studio)
+///
+/// Tabs 2 and 3 are mounted only while selected so navigating away from
+/// Quiz or TTS immediately invokes `dispose()` and stops audio playback.
 class AuthenticatedShell extends StatefulWidget {
   final User user;
   final bool isDarkMode;
@@ -65,9 +73,19 @@ class _AuthenticatedShellState extends State<AuthenticatedShell> {
   Widget build(BuildContext context) {
     final palette = ApplePalette(widget.isDarkMode);
 
-    return Scaffold(
-      backgroundColor: palette.groupedBackground,
-      body: IndexedStack(
+    Widget body;
+    if (_currentTab == 2) {
+      body = QuizPage(
+        isDarkMode: widget.isDarkMode,
+        onToggleTheme: widget.onToggleTheme,
+      );
+    } else if (_currentTab == 3) {
+      body = TtsPage(
+        isDarkMode: widget.isDarkMode,
+        onToggleTheme: widget.onToggleTheme,
+      );
+    } else {
+      body = IndexedStack(
         index: _currentTab,
         children: [
           CloudFeedPage(
@@ -83,7 +101,12 @@ class _AuthenticatedShellState extends State<AuthenticatedShell> {
             onSyncToCloud: _syncGeoPhotoToFirestore,
           ),
         ],
-      ),
+      );
+    }
+
+    return Scaffold(
+      backgroundColor: palette.groupedBackground,
+      body: body,
       bottomNavigationBar: Container(
         decoration: BoxDecoration(
           color: palette.cardSurface,
@@ -122,6 +145,28 @@ class _AuthenticatedShellState extends State<AuthenticatedShell> {
                 color: palette.accentBlue,
               ),
               label: 'GeoPhoto',
+            ),
+            NavigationDestination(
+              icon: Icon(
+                CupertinoIcons.checkmark_seal,
+                color: palette.secondaryText,
+              ),
+              selectedIcon: Icon(
+                CupertinoIcons.checkmark_seal_fill,
+                color: palette.accentBlue,
+              ),
+              label: 'Quiz',
+            ),
+            NavigationDestination(
+              icon: Icon(
+                CupertinoIcons.speaker_2,
+                color: palette.secondaryText,
+              ),
+              selectedIcon: Icon(
+                CupertinoIcons.speaker_2_fill,
+                color: palette.accentBlue,
+              ),
+              label: 'TTS',
             ),
           ],
         ),

@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - lab-task-2
+      - lab-task-3
 
 jobs:
   code_analysis_and_tests:

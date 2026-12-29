@@ -1,8 +1,9 @@
-# GeoPhoto Cloud — SSW3401 Lab Task 1 & Lab Task 2
+# GeoPhoto Cloud — SSW3401 Lab Tasks 1, 2 & 3
 
 A Flutter mobile application following **Apple Human Interface Guidelines (iOS 18+)** that combines:
 - **Lab Task 1:** Camera capture, asynchronous GPS telemetry, live GPS stream, runtime permission handling, offline local caching (`SharedPreferences` + `path_provider`), and GitHub Actions CI/CD to Firebase App Distribution.
-- **Lab Task 2 (Option B — 100% Free Spark Plan):** Reactive Firebase Email/Password Authentication (`authStateChanges()`), Cloud Firestore real-time CRUD (`geo_logs` collection), async loading states, and user-friendly error handling.
+- **Lab Task 2 (Option B — 100% Free Spark Plan):** Reactive Firebase Email/Password Authentication (`userChanges()`), Cloud Firestore real-time CRUD (`geo_logs` collection), async loading states, and user-friendly error handling.
+- **Lab Task 3 (`lab-task-3` branch):** Stateful multi-question **Interactive Quiz** engine with answer verification, persisted best score, score summary & clean reset, plus an accessible **Text-to-Speech (TTS)** module powered by `flutter_tts` with Play/Pause/Stop controls, Speech Rate / Pitch / Volume sliders, word-by-word highlight, and proper `dispose()` lifecycle cleanup.
 
 - **Course:** SSW3401 Mobile Application Development
 - **Student:** Ping Wenchao (`226969`)
@@ -22,6 +23,21 @@ A Flutter mobile application following **Apple Human Interface Guidelines (iOS 1
 3. **Async States & Error Handling:**
    - Displays `CupertinoActivityIndicator` loading spinners during auth submission, Firestore stream loading, create/update writes, and deletes.
    - Maps `FirebaseAuthException` and `FirebaseException` codes to clear, non-crashing banners and floating pill notifications.
+
+---
+
+## Lab Task 3 Features (Interactive Quiz & Text-to-Speech)
+
+1. **Interactive Knowledge Quiz (`lib/models/quiz_question.dart`, `lib/pages/quiz_page.dart`):**
+   - 8 structured SSW3401 questions covering Flutter State, Hardware Sensors, Local Storage, Cloud Media, Firebase Auth, Firestore CRUD, Layout, and Async patterns.
+   - Smooth index progression with `LinearProgressIndicator`, topic & live score pills, answer verification with explanations, bounds-safe completion, persisted best score (`SharedPreferences`), full Answer Review, and instant zero-residual **Retake Quiz** reset.
+   - Built-in **Read Aloud / Stop** narration on each question and quick jump button into the TTS Studio.
+2. **Text-to-Speech Studio (`lib/pages/tts_page.dart`):**
+   - Integrates `flutter_tts` with **Speak (Play)**, **Pause**, and **Stop** controls.
+   - Live **Speech Rate (`0.10x–1.00x`)**, **Voice Pitch (`0.50–2.00`)**, and **Volume (`0%–100%`)** sliders, plus locale selector and 4 quick narration presets.
+   - Real-time word-by-word spoken progress highlighting and full `dispose()` cleanup (`_flutterTts.stop()`, `_textController.dispose()`).
+3. **Lifecycle Management (`lib/pages/authenticated_shell.dart`):**
+   - Switching away from the **Quiz** or **TTS** tab (or popping the pushed TTS Studio route) unmounts the screen and triggers `dispose()`, stopping audio immediately.
 
 ---
 

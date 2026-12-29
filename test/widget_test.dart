@@ -4,6 +4,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:lab_task_1_pingwenchao_226969/main.dart';
 import 'package:lab_task_1_pingwenchao_226969/models/cloud_record.dart';
+import 'package:lab_task_1_pingwenchao_226969/models/quiz_question.dart';
+import 'package:lab_task_1_pingwenchao_226969/pages/quiz_page.dart';
+import 'package:lab_task_1_pingwenchao_226969/pages/tts_page.dart';
 import 'package:lab_task_1_pingwenchao_226969/services/auth_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
@@ -126,5 +129,135 @@ void main() {
     expect(updateMap.containsKey('uid'), isFalse);
     expect(updateMap['title'], 'UPM Library Visit');
     expect(updateMap.containsKey('updatedAt'), isTrue);
+  });
+
+  testWidgets('QuizPage progresses, scores accurately, and resets cleanly', (
+    WidgetTester tester,
+  ) async {
+    SharedPreferences.setMockInitialValues({});
+    expect(ssw3401QuizQuestions.length, 8);
+
+    const sampleQuestions = [
+      QuizQuestion(
+        topic: 'State',
+        question: 'Which method triggers a StatefulWidget rebuild?',
+        options: ['initState()', 'setState()', 'dispose()', 'main()'],
+        correctIndex: 1,
+        explanation: 'setState() schedules a rebuild.',
+      ),
+      QuizQuestion(
+        topic: 'Lifecycle',
+        question: 'Where should TTS resources be stopped and released?',
+        options: ['build()', 'dispose()', 'main()', 'theme()'],
+        correctIndex: 1,
+        explanation: 'Always release controllers inside dispose().',
+      ),
+    ];
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: QuizPage(
+          isDarkMode: false,
+          onToggleTheme: () {},
+          questions: sampleQuestions,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Question 1 of 2'), findsOneWidget);
+    expect(find.text('Score: 0'), findsOneWidget);
+
+    // Answer Question 1 correctly (setState()).
+    await tester.tap(find.text('setState()'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Check Answer'));
+    await tester.pumpAndSettle();
+    expect(find.text('Correct!'), findsOneWidget);
+    expect(find.text('Score: 1'), findsOneWidget);
+
+    await tester.tap(find.text('Next Question'));
+    await tester.pumpAndSettle();
+    expect(find.text('Question 2 of 2'), findsOneWidget);
+
+    // Answer Question 2 incorrectly (build()).
+    await tester.tap(find.text('build()'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Check Answer'));
+    await tester.pumpAndSettle();
+    expect(find.text('Incorrect Answer'), findsOneWidget);
+
+    await tester.tap(find.text('View Score Summary'));
+    await tester.pumpAndSettle();
+    expect(find.text('1 / 2 Correct (50%)'), findsOneWidget);
+    expect(find.text('Good Effort!'), findsOneWidget);
+
+    // Retake resets all state cleanly with zero residual values.
+    await tester.tap(find.text('Retake Quiz'));
+    await tester.pumpAndSettle();
+    expect(find.text('Question 1 of 2'), findsOneWidget);
+    expect(find.text('Score: 0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TtsPage controls speech rate slider and disposes cleanly on pop',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Builder(
+          builder: (context) => Scaffold(
+            body: Center(
+              child: ElevatedButton(
+                onPressed: () {
+                  Navigator.of(context).push(
+                    MaterialPageRoute<void>(
+                      builder: (_) => TtsPage(
+                        isDarkMode: false,
+                        onToggleTheme: () {},
+                        showBackButton: true,
+                      ),
+                    ),
+                  );
+                },
+                child: const Text('Open TTS'),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    await tester.tap(find.text('Open TTS'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Text-to-Speech'), findsOneWidget);
+    expect(find.text('Speak'), findsOneWidget);
+    expect(find.text('Pause'), findsOneWidget);
+    expect(find.text('Stop'), findsOneWidget);
+    expect(find.text('0.50x'), findsOneWidget);
+
+    // Update speech rate slider via onChanged handler.
+    final sliderFinder = find.byKey(const Key('tts_speech_rate_slider'));
+    await tester.ensureVisible(sliderFinder);
+    final Slider rateSlider = tester.widget(sliderFinder);
+    rateSlider.onChanged?.call(0.8);
+    await tester.pumpAndSettle();
+    expect(find.text('0.80x'), findsOneWidget);
+
+    // Tap preset chip to load its text into the controller.
+    final presetFinder = find.text('Bahasa Melayu');
+    await tester.ensureVisible(presetFinder);
+    await tester.tap(presetFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.textContaining('Selamat datang ke makmal SSW3401'),
+      findsOneWidget,
+    );
+
+    // Pop route to verify dispose() runs cleanly without errors.
+    await tester.tap(find.byType(BackButton));
+    await tester.pumpAndSettle();
+    expect(find.text('Open TTS'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
