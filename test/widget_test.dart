@@ -200,7 +200,8 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('TtsPage controls speech rate slider and disposes cleanly on pop',
+  testWidgets(
+      'TtsPage shows word highlight, supports Pause/Resume, speed slider & disposes cleanly',
       (WidgetTester tester) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -231,30 +232,66 @@ void main() {
     await tester.pumpAndSettle();
 
     expect(find.text('Text-to-Speech'), findsOneWidget);
+    expect(find.text('READY'), findsOneWidget);
     expect(find.text('Speak'), findsOneWidget);
     expect(find.text('Pause'), findsOneWidget);
     expect(find.text('Stop'), findsOneWidget);
     expect(find.text('0.50x'), findsOneWidget);
 
-    // Update speech rate slider via onChanged handler.
+    // Speak activates SPEAKING and shows yellow highlighted word box immediately.
+    await tester.tap(find.text('Speak'));
+    await tester.pump();
+    expect(find.text('SPEAKING'), findsOneWidget);
+    expect(find.byKey(const Key('tts_highlight_box')), findsOneWidget);
+    expect(find.textContaining('Word: "Welcome"'), findsOneWidget);
+
+    // Advance timer so highlight progresses past the first word.
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.textContaining('Word: "to"'), findsOneWidget);
+
+    // Pause preserves highlight box and switches primary button to Resume.
+    await tester.tap(find.text('Pause'));
+    await tester.pump();
+    expect(find.text('PAUSED'), findsOneWidget);
+    expect(find.text('Resume'), findsOneWidget);
+    expect(find.byKey(const Key('tts_highlight_box')), findsOneWidget);
+
+    // Resume continues speaking from paused word instead of resetting to Welcome.
+    await tester.tap(find.text('Resume'));
+    await tester.pump();
+    expect(find.text('SPEAKING'), findsOneWidget);
+    expect(find.textContaining('Word: "to"'), findsOneWidget);
+
+    // Update speech rate slider down to 0.10x and up to 0.90x.
     final sliderFinder = find.byKey(const Key('tts_speech_rate_slider'));
     await tester.ensureVisible(sliderFinder);
     final Slider rateSlider = tester.widget(sliderFinder);
-    rateSlider.onChanged?.call(0.8);
-    await tester.pumpAndSettle();
-    expect(find.text('0.80x'), findsOneWidget);
+    rateSlider.onChanged?.call(0.1);
+    await tester.pump();
+    expect(find.text('0.10x'), findsOneWidget);
+    rateSlider.onChanged?.call(0.9);
+    await tester.pump();
+    expect(find.text('0.90x'), findsOneWidget);
+
+    // Stop clears highlight and returns to READY.
+    final stopFinder = find.text('Stop');
+    await tester.ensureVisible(stopFinder);
+    await tester.tap(stopFinder);
+    await tester.pump();
+    expect(find.text('READY'), findsOneWidget);
+    expect(find.byKey(const Key('tts_highlight_box')), findsNothing);
 
     // Tap preset chip to load its text into the controller.
     final presetFinder = find.text('Bahasa Melayu');
     await tester.ensureVisible(presetFinder);
     await tester.tap(presetFinder);
-    await tester.pumpAndSettle();
+    await tester.pump();
     expect(
       find.textContaining('Selamat datang ke makmal SSW3401'),
       findsOneWidget,
     );
 
-    // Pop route to verify dispose() runs cleanly without errors.
+    // Pop route to verify dispose() cancels timers & stops TTS cleanly.
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     expect(find.text('Open TTS'), findsOneWidget);

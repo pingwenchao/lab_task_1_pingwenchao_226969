@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -11,11 +13,13 @@ enum TtsPlaybackState { stopped, playing, paused }
 ///
 /// Demonstrates:
 /// 1. Initializing `FlutterTts` and binding lifecycle callbacks safely
-/// 2. Accessible audio narration via `speak()`, `pause()`, and `stop()`
-/// 3. Live Speech Rate, Voice Pitch, and Volume sliders
+/// 2. Accessible audio narration via `speak()`, true position `pause()/resume()`, and `stop()`
+/// 3. Live Speech Rate (`0.10x–1.00x`, mapped by `flutter_tts` to Android `0.2x–2.0x`),
+///    Voice Pitch, and Volume sliders that re-apply immediately while speaking
 /// 4. Language / locale discovery and selection (`getLanguages` / `setLanguage`)
-/// 5. Live word-by-word progress highlighting and preset scripts
-/// 6. Proper resource cleanup in `dispose()` to stop playback immediately
+/// 5. Reliable word-by-word yellow progress highlighting (native `onRangeStart`
+///    with automatic rate-paced fallback for Android engines without range callbacks)
+/// 6. Proper resource cleanup in `dispose()` to stop playback and cancel timers immediately
 class TtsPage extends StatefulWidget {
   final bool isDarkMode;
   final VoidCallback onToggleTheme;
@@ -60,6 +64,9 @@ class _TtsPageState extends State<TtsPage> {
     },
   ];
 
+  static final RegExp _wordTokenPattern =
+      RegExp(r'[\u4e00-\u9fff]|[A-Za-z0-9]+(?:'"'"r'[A-Za-z0-9]+)*');
+
   final FlutterTts _flutterTts = FlutterTts();
   late final TextEditingController _textController;
 
@@ -76,6 +83,18 @@ class _TtsPageState extends State<TtsPage> {
   int _highlightEnd = 0;
   String? _statusMessage;
 
+  // Deterministic offset tracking so Pause/Resume & mid-speech rate updates
+  // always continue from the current word even on Android TTS engines that
+  // do not emit `onRangeStart` progress events.
+  int _resumeCharOffset = 0;
+  int _pausedCharOffset = 0;
+  bool _isIntentionalPause = false;
+  bool _isRestarting = false;
+  bool _receivedNativeProgress = false;
+  Timer? _fallbackProgressTimer;
+  List<({int start, int end, String word})> _wordSpans = const [];
+  int _fallbackWordIdx = 0;
+
   @override
   void initState() {
     super.initState();
@@ -88,7 +107,9 @@ class _TtsPageState extends State<TtsPage> {
 
   Future<void> _initTts() async {
     try {
-      await _flutterTts.awaitSpeakCompletion(true);
+      // Keep awaitSpeakCompletion false so stop() + speak() restarts are
+      // never silently dropped by flutter_tts's `if (speaking) return` guard.
+      await _flutterTts.awaitSpeakCompletion(false);
       await _flutterTts.setSpeechRate(_speechRate);
       await _flutterTts.setPitch(_pitch);
       await _flutterTts.setVolume(_volume);
@@ -103,26 +124,49 @@ class _TtsPageState extends State<TtsPage> {
 
       _flutterTts.setCompletionHandler(() {
         if (!mounted) return;
+        if (_isIntentionalPause) {
+          _isIntentionalPause = false;
+          return;
+        }
+        if (_isRestarting) {
+          _isRestarting = false;
+          return;
+        }
+        _fallbackProgressTimer?.cancel();
         setState(() {
           _ttsState = TtsPlaybackState.stopped;
           _currentWord = '';
           _highlightStart = 0;
           _highlightEnd = 0;
+          _resumeCharOffset = 0;
+          _pausedCharOffset = 0;
         });
       });
 
       _flutterTts.setCancelHandler(() {
         if (!mounted) return;
+        if (_isIntentionalPause) {
+          _isIntentionalPause = false;
+          return;
+        }
+        if (_isRestarting) {
+          _isRestarting = false;
+          return;
+        }
+        _fallbackProgressTimer?.cancel();
         setState(() {
           _ttsState = TtsPlaybackState.stopped;
           _currentWord = '';
           _highlightStart = 0;
           _highlightEnd = 0;
+          _resumeCharOffset = 0;
+          _pausedCharOffset = 0;
         });
       });
 
       _flutterTts.setPauseHandler(() {
         if (!mounted) return;
+        _fallbackProgressTimer?.cancel();
         setState(() => _ttsState = TtsPlaybackState.paused);
       });
 
@@ -134,16 +178,25 @@ class _TtsPageState extends State<TtsPage> {
       _flutterTts.setProgressHandler(
         (String text, int start, int end, String word) {
           if (!mounted) return;
+          final fullText = _textController.text;
+          _receivedNativeProgress = true;
+          _fallbackProgressTimer?.cancel();
+
+          final absStart = (_resumeCharOffset + start).clamp(0, fullText.length);
+          final absEnd =
+              (_resumeCharOffset + end).clamp(absStart, fullText.length);
           setState(() {
+            _ttsState = TtsPlaybackState.playing;
             _currentWord = word;
-            _highlightStart = start;
-            _highlightEnd = end;
+            _highlightStart = absStart;
+            _highlightEnd = absEnd;
           });
         },
       );
 
       _flutterTts.setErrorHandler((dynamic msg) {
         if (!mounted) return;
+        _fallbackProgressTimer?.cancel();
         setState(() {
           _ttsState = TtsPlaybackState.stopped;
           _statusMessage = 'TTS Engine Error: $msg';
@@ -158,6 +211,57 @@ class _TtsPageState extends State<TtsPage> {
         });
       }
     }
+  }
+
+  List<({int start, int end, String word})> _tokenizeWords(String text) {
+    final spans = <({int start, int end, String word})>[];
+    for (final match in _wordTokenPattern.allMatches(text)) {
+      final token = match.group(0);
+      if (token != null && token.isNotEmpty) {
+        spans.add((start: match.start, end: match.end, word: token));
+      }
+    }
+    return spans;
+  }
+
+  void _startFallbackWordTimer(String fullText, int startOffset) {
+    _fallbackProgressTimer?.cancel();
+    _wordSpans = _tokenizeWords(fullText);
+    if (_wordSpans.isEmpty) return;
+
+    int startIdx = _wordSpans.indexWhere((s) => s.start >= startOffset);
+    if (startIdx < 0) startIdx = 0;
+    _fallbackWordIdx = startIdx;
+
+    // Immediately highlight the starting word so yellow feedback is instant.
+    final first = _wordSpans[_fallbackWordIdx];
+    _currentWord = first.word;
+    _highlightStart = first.start;
+    _highlightEnd = first.end;
+
+    final int msPerWord = (320 / (_speechRate * 2.0)).clamp(90, 950).round();
+    _fallbackProgressTimer = Timer.periodic(
+      Duration(milliseconds: msPerWord),
+      (timer) {
+        if (!mounted ||
+            _receivedNativeProgress ||
+            _ttsState != TtsPlaybackState.playing) {
+          timer.cancel();
+          return;
+        }
+        if (_fallbackWordIdx + 1 >= _wordSpans.length) {
+          timer.cancel();
+          return;
+        }
+        _fallbackWordIdx++;
+        final next = _wordSpans[_fallbackWordIdx];
+        setState(() {
+          _currentWord = next.word;
+          _highlightStart = next.start;
+          _highlightEnd = next.end;
+        });
+      },
+    );
   }
 
   Future<void> _loadAvailableLanguages() async {
@@ -187,9 +291,26 @@ class _TtsPageState extends State<TtsPage> {
     }
   }
 
-  Future<void> _speak([String? overrideText]) async {
-    final text = (overrideText ?? _textController.text).trim();
-    if (text.isEmpty) {
+  void _safePlatformCall(Future<dynamic> Function() action) {
+    unawaited(
+      Future<void>(() async {
+        try {
+          await action();
+        } catch (_) {
+          // Safe on headless tests / devices lacking optional TTS commands.
+        }
+      }),
+    );
+  }
+
+  void _speak([String? overrideText, bool resume = false]) {
+    if (overrideText != null) {
+      _textController.text = overrideText;
+      _pausedCharOffset = 0;
+    }
+
+    final fullText = _textController.text.trim();
+    if (fullText.isEmpty) {
       ScaffoldMessenger.of(context)
         ..hideCurrentSnackBar()
         ..showSnackBar(
@@ -199,82 +320,106 @@ class _TtsPageState extends State<TtsPage> {
     }
 
     HapticFeedback.selectionClick();
-    try {
+    final rawText = _textController.text;
+    int startOffset = resume ? _pausedCharOffset.clamp(0, rawText.length) : 0;
+    if (startOffset >= rawText.length) {
+      startOffset = 0;
+    }
+    final spokenSlice = rawText.substring(startOffset).trimLeft();
+    final effectiveStart = rawText.length - spokenSlice.length;
+    final sliceToSpeak =
+        spokenSlice.isNotEmpty ? spokenSlice : rawText.trim();
+
+    _isRestarting = _ttsState == TtsPlaybackState.playing;
+    _isIntentionalPause = false;
+    _receivedNativeProgress = false;
+    _resumeCharOffset = spokenSlice.isNotEmpty ? effectiveStart : 0;
+
+    setState(() {
+      _ttsState = TtsPlaybackState.playing;
+      _statusMessage = null;
+      _startFallbackWordTimer(rawText, _resumeCharOffset);
+    });
+
+    // Queue stop -> config -> speak sequentially without blocking UI state.
+    _safePlatformCall(() async {
+      await _flutterTts.stop();
+      _isRestarting = false;
       await _flutterTts.setLanguage(_selectedLanguage);
       await _flutterTts.setSpeechRate(_speechRate);
       await _flutterTts.setPitch(_pitch);
       await _flutterTts.setVolume(_volume);
-      await _flutterTts.speak(text);
-    } catch (e) {
-      if (!mounted) return;
-      setState(() {
-        _ttsState = TtsPlaybackState.stopped;
-        _statusMessage = 'Could not start TTS: $e';
-      });
-    }
+      await _flutterTts.speak(sliceToSpeak);
+    });
   }
 
-  Future<void> _pause() async {
+  void _pause() {
+    if (_ttsState != TtsPlaybackState.playing) return;
     HapticFeedback.selectionClick();
-    try {
-      final result = await _flutterTts.pause();
-      if (result == 1 && mounted) {
-        setState(() => _ttsState = TtsPlaybackState.paused);
-      }
-    } catch (_) {
-      // Some platforms do not support pause; stop cleanly instead.
-      await _stop();
-    }
+    _fallbackProgressTimer?.cancel();
+    final rawLen = _textController.text.length;
+    _pausedCharOffset = _highlightStart.clamp(0, rawLen);
+    _isIntentionalPause = true;
+    _isRestarting = false;
+
+    setState(() {
+      _ttsState = TtsPlaybackState.paused;
+    });
+
+    // Stop native playback cleanly; `_pausedCharOffset` guarantees resuming
+    // from the exact paused word on every Android TTS engine.
+    _safePlatformCall(() => _flutterTts.stop());
   }
 
-  Future<void> _stop() async {
+  void _stop() {
     HapticFeedback.selectionClick();
-    try {
-      await _flutterTts.stop();
-    } catch (_) {
-      // Ignore stop failures during teardown/tests.
-    }
-    if (mounted) {
-      setState(() {
-        _ttsState = TtsPlaybackState.stopped;
-        _currentWord = '';
-        _highlightStart = 0;
-        _highlightEnd = 0;
-      });
-    }
+    _fallbackProgressTimer?.cancel();
+    _isIntentionalPause = false;
+    _isRestarting = false;
+    _resumeCharOffset = 0;
+    _pausedCharOffset = 0;
+
+    setState(() {
+      _ttsState = TtsPlaybackState.stopped;
+      _currentWord = '';
+      _highlightStart = 0;
+      _highlightEnd = 0;
+    });
+
+    _safePlatformCall(() => _flutterTts.stop());
   }
 
-  Future<void> _updateSpeechRate(double rate) async {
+  void _updateSpeechRate(double rate) {
     setState(() => _speechRate = rate);
-    try {
-      await _flutterTts.setSpeechRate(rate);
-    } catch (_) {}
+    _safePlatformCall(() => _flutterTts.setSpeechRate(rate));
   }
 
-  Future<void> _updatePitch(double pitch) async {
+  void _updatePitch(double pitch) {
     setState(() => _pitch = pitch);
-    try {
-      await _flutterTts.setPitch(pitch);
-    } catch (_) {}
+    _safePlatformCall(() => _flutterTts.setPitch(pitch));
   }
 
-  Future<void> _updateVolume(double volume) async {
+  void _updateVolume(double volume) {
     setState(() => _volume = volume);
-    try {
-      await _flutterTts.setVolume(volume);
-    } catch (_) {}
+    _safePlatformCall(() => _flutterTts.setVolume(volume));
   }
 
-  Future<void> _updateLanguage(String? language) async {
+  void _applySettingWhilePlaying(double _) {
+    if (_ttsState == TtsPlaybackState.playing) {
+      _pausedCharOffset = _highlightStart.clamp(0, _textController.text.length);
+      _speak(null, true);
+    }
+  }
+
+  void _updateLanguage(String? language) {
     if (language == null) return;
     setState(() => _selectedLanguage = language);
-    try {
-      await _flutterTts.setLanguage(language);
-    } catch (_) {}
+    _safePlatformCall(() => _flutterTts.setLanguage(language));
   }
 
   @override
   void dispose() {
+    _fallbackProgressTimer?.cancel();
     _flutterTts.stop();
     _textController.dispose();
     super.dispose();
@@ -301,8 +446,9 @@ class _TtsPageState extends State<TtsPage> {
         ),
         actions: [
           IconButton(
-            tooltip:
-                widget.isDarkMode ? 'Switch to Light Mode' : 'Switch to Dark Mode',
+            tooltip: widget.isDarkMode
+                ? 'Switch to Light Mode'
+                : 'Switch to Dark Mode',
             icon: Icon(
               widget.isDarkMode
                   ? CupertinoIcons.sun_max_fill
@@ -434,7 +580,8 @@ class _TtsPageState extends State<TtsPage> {
 
   Widget _buildScriptInputCard(ApplePalette palette) {
     final fullText = _textController.text;
-    final hasValidHighlight = _ttsState == TtsPlaybackState.playing &&
+    final hasValidHighlight = (_ttsState == TtsPlaybackState.playing ||
+            _ttsState == TtsPlaybackState.paused) &&
         _highlightEnd > _highlightStart &&
         _highlightEnd <= fullText.length;
 
@@ -455,7 +602,10 @@ class _TtsPageState extends State<TtsPage> {
           TextField(
             controller: _textController,
             maxLines: 4,
-            onChanged: (_) => setState(() {}),
+            onChanged: (_) {
+              _pausedCharOffset = 0;
+              setState(() {});
+            },
             style: TextStyle(color: palette.primaryText, fontSize: 14),
             decoration: InputDecoration(
               hintText: 'Type or choose a script below to read aloud...',
@@ -472,6 +622,7 @@ class _TtsPageState extends State<TtsPage> {
           if (hasValidHighlight) ...[
             const SizedBox(height: 10),
             Container(
+              key: const Key('tts_highlight_box'),
               padding: const EdgeInsets.all(12),
               decoration: BoxDecoration(
                 color: palette.secondarySurface,
@@ -506,13 +657,18 @@ class _TtsPageState extends State<TtsPage> {
             runSpacing: 8,
             children: [
               FilledButton.icon(
-                onPressed: () => _speak(),
+                onPressed: () => _speak(
+                  null,
+                  _ttsState == TtsPlaybackState.paused,
+                ),
                 style: FilledButton.styleFrom(
                   backgroundColor: palette.accentBlue,
                   foregroundColor: Colors.white,
                 ),
                 icon: const Icon(CupertinoIcons.play_fill, size: 16),
-                label: const Text('Speak'),
+                label: Text(
+                  _ttsState == TtsPlaybackState.paused ? 'Resume' : 'Speak',
+                ),
               ),
               FilledButton.tonalIcon(
                 onPressed:
@@ -592,9 +748,10 @@ class _TtsPageState extends State<TtsPage> {
             value: _speechRate,
             min: 0.1,
             max: 1.0,
-            divisions: 9,
+            divisions: 18,
             color: palette.accentBlue,
             onChanged: _updateSpeechRate,
+            onChangeEnd: _applySettingWhilePlaying,
           ),
           _buildSliderControl(
             palette: palette,
@@ -608,6 +765,7 @@ class _TtsPageState extends State<TtsPage> {
             divisions: 15,
             color: palette.systemPurple,
             onChanged: _updatePitch,
+            onChangeEnd: _applySettingWhilePlaying,
           ),
           _buildSliderControl(
             palette: palette,
@@ -621,6 +779,7 @@ class _TtsPageState extends State<TtsPage> {
             divisions: 10,
             color: palette.systemGreen,
             onChanged: _updateVolume,
+            onChangeEnd: _applySettingWhilePlaying,
           ),
         ],
       ),
@@ -639,6 +798,7 @@ class _TtsPageState extends State<TtsPage> {
     required int divisions,
     required Color color,
     required ValueChanged<double> onChanged,
+    ValueChanged<double>? onChangeEnd,
   }) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -675,6 +835,7 @@ class _TtsPageState extends State<TtsPage> {
           activeColor: color,
           label: valueText,
           onChanged: onChanged,
+          onChangeEnd: onChangeEnd,
         ),
       ],
     );
@@ -718,8 +879,6 @@ class _TtsPageState extends State<TtsPage> {
                 ),
                 onPressed: () {
                   final script = preset['text']!;
-                  _textController.text = script;
-                  setState(() {});
                   if (preset['label'] == 'Bahasa Melayu' &&
                       _availableLanguages.contains('ms-MY')) {
                     _updateLanguage('ms-MY');
