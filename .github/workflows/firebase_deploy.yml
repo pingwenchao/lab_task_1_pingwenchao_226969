@@ -72,9 +72,12 @@ jobs:
           KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
         run: |
           if [ -n "$KEYSTORE_BASE64" ]; then
-            printf '%s' "$KEYSTORE_BASE64" | base64 --decode > android/app/upload-keystore.jks
+            printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > android/app/upload-keystore.jks
+            ks_pw="$(printf '%s' "$KEYSTORE_PASSWORD" | tr -d '\r\n')"
+            k_pw="$(printf '%s' "$KEY_PASSWORD" | tr -d '\r\n')"
+            k_alias="$(printf '%s' "$KEY_ALIAS" | tr -d '\r\n')"
             printf 'storePassword=%s\nkeyPassword=%s\nkeyAlias=%s\nstoreFile=upload-keystore.jks\n' \
-              "$KEYSTORE_PASSWORD" "$KEY_PASSWORD" "$KEY_ALIAS" > android/key.properties
+              "$ks_pw" "$k_pw" "$k_alias" > android/key.properties
           fi
 
       - name: Build Obfuscated Android Release APK
