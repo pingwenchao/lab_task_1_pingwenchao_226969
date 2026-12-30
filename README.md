@@ -1,9 +1,10 @@
-# GeoPhoto Cloud — SSW3401 Lab Tasks 1, 2 & 3
+# GeoPhoto Cloud — SSW3401 Lab Tasks 1–4
 
 A Flutter mobile application following **Apple Human Interface Guidelines (iOS 18+)** that combines:
 - **Lab Task 1:** Camera capture, asynchronous GPS telemetry, live GPS stream, runtime permission handling, offline local caching (`SharedPreferences` + `path_provider`), and GitHub Actions CI/CD to Firebase App Distribution.
 - **Lab Task 2 (Option B — 100% Free Spark Plan):** Reactive Firebase Email/Password Authentication (`userChanges()`), Cloud Firestore real-time CRUD (`geo_logs` collection), async loading states, and user-friendly error handling.
 - **Lab Task 3 (`lab-task-3` branch):** Stateful multi-question **Interactive Quiz** engine with answer verification, persisted best score, score summary & clean reset, plus an accessible **Text-to-Speech (TTS)** module powered by `flutter_tts` with Play/Pause/Stop controls, Speech Rate / Pitch / Volume sliders, word-by-word highlight, and proper `dispose()` lifecycle cleanup.
+- **Lab Task 4 (`lab-task-4` branch):** Hardware **Vibration & Haptics** (`vibration` + native `HapticFeedback`), live **Step Counter Sensor** (`pedometer` + `permission_handler` `ACTIVITY_RECOGNITION`), hardened owner-based **Firestore & Cloud Storage Security Rules**, and signed + obfuscated Android release bundles (`.aab` / `.apk`).
 
 - **Course:** SSW3401 Mobile Application Development
 - **Student:** Ping Wenchao (`226969`)
@@ -38,6 +39,29 @@ A Flutter mobile application following **Apple Human Interface Guidelines (iOS 1
    - Real-time word-by-word spoken progress highlighting and full `dispose()` cleanup (`_flutterTts.stop()`, `_textController.dispose()`).
 3. **Lifecycle Management (`lib/pages/authenticated_shell.dart`):**
    - Switching away from the **Quiz** or **TTS** tab (or popping the pushed TTS Studio route) unmounts the screen and triggers `dispose()`, stopping audio immediately.
+
+---
+
+## Lab Task 4 Features (Device Sensors, Security Rules & Production Release)
+
+1. **Sensors Hub (`lib/pages/sensors_hub_page.dart`):**
+   - Clean 5th bottom navigation tab (`Sensors`) with an Apple sliding segmented control switching between **Haptics & Vibration** and **Step Counter** (unmounting the inactive view so `dispose()` cancels active vibrations and sensor streams immediately).
+2. **Vibration & Haptics (`lib/pages/haptics_vibration_page.dart`):**
+   - Hardware capability checks (`hasVibrator`, `hasAmplitudeControl`, `hasCustomVibrationsSupport`).
+   - 5 native Flutter `HapticFeedback` triggers (`lightImpact`, `mediumImpact`, `heavyImpact`, `selectionClick`, `vibrate`).
+   - Custom motor duration (`100–1500 ms`) and amplitude (`32–255`) sliders, 3 custom pulse patterns (`Double Alert`, `Heartbeat`, `SOS Morse`), 2 built-in `VibrationPreset`s (`quickSuccessAlert`, `progressiveBuzz`), and `Vibration.cancel()`.
+3. **Step Counter Sensor (`lib/pages/pedometer_page.dart`):**
+   - Requests runtime `ACTIVITY_RECOGNITION` (Android) / `Permission.sensors` (iOS) via `permission_handler`, including `openAppSettings()` when permanently denied.
+   - Streams `Pedometer.stepCountStream` (boot baseline delta → Session Steps, Est. Distance, Est. Burn + Reset Session) and `Pedometer.pedestrianStatusStream` (`WALKING` / `STOPPED` / `UNKNOWN`) with graceful unavailable-sensor fallbacks and subscription cleanup in `dispose()`.
+4. **Hardened Owner-Based Firebase Security Rules:**
+   - Tracked in [`firestore.rules`](firestore.rules) and [`storage.rules`](storage.rules): authenticated owners can only read/create/update/delete their own `geo_logs` documents and `users/{userId}` records/files; all other paths default to deny.
+5. **Signed & Obfuscated Release Builds:**
+   - `android/app/build.gradle.kts` reads gitignored `android/key.properties` for release signing (and GitHub Actions injects the same keystore via repository secrets).
+   - Build commands:
+     ```bash
+     flutter build appbundle --release --obfuscate --split-debug-info=build/app/outputs/symbols
+     flutter build apk --release --obfuscate --split-debug-info=build/app/outputs/symbols
+     ```
 
 ---
 

@@ -49,3 +49,8 @@ app.*.map.json
 
 # Firebase config (kept local or injected via CI secrets)
 android/app/google-services.json
+
+# Release signing secrets (never commit keystores or passwords)
+android/key.properties
+*.jks
+*.keystore

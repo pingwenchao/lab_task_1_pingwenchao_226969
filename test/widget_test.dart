@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
@@ -5,9 +7,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:lab_task_1_pingwenchao_226969/main.dart';
 import 'package:lab_task_1_pingwenchao_226969/models/cloud_record.dart';
 import 'package:lab_task_1_pingwenchao_226969/models/quiz_question.dart';
+import 'package:lab_task_1_pingwenchao_226969/pages/haptics_vibration_page.dart';
+import 'package:lab_task_1_pingwenchao_226969/pages/pedometer_page.dart';
 import 'package:lab_task_1_pingwenchao_226969/pages/quiz_page.dart';
+import 'package:lab_task_1_pingwenchao_226969/pages/sensors_hub_page.dart';
 import 'package:lab_task_1_pingwenchao_226969/pages/tts_page.dart';
 import 'package:lab_task_1_pingwenchao_226969/services/auth_service.dart';
+import 'package:permission_handler/permission_handler.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
@@ -295,6 +301,175 @@ void main() {
     await tester.tap(find.byType(BackButton));
     await tester.pumpAndSettle();
     expect(find.text('Open TTS'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'HapticsVibrationPage checks capabilities, triggers feedback, and adjusts sliders',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: HapticsVibrationPage(
+          isDarkMode: false,
+          onToggleTheme: () {},
+          capabilityChecker: () async => (
+            hasVibrator: true,
+            hasAmplitude: true,
+            hasCustom: true,
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Vibration & Haptics'), findsOneWidget);
+    expect(find.text('Vibrator Motor: Yes'), findsOneWidget);
+    expect(find.text('Amplitude Control: Yes'), findsOneWidget);
+    expect(find.text('Custom Patterns: Yes'), findsOneWidget);
+
+    final lightImpactFinder = find.text('Light Impact');
+    await tester.ensureVisible(lightImpactFinder);
+    await tester.tap(lightImpactFinder);
+    await tester.pumpAndSettle();
+    expect(
+      find.text('Triggered native HapticFeedback.lightImpact()'),
+      findsOneWidget,
+    );
+
+    final durationSliderFinder = find.byKey(const Key('haptics_duration_slider'));
+    await tester.ensureVisible(durationSliderFinder);
+    final Slider durationSlider = tester.widget(durationSliderFinder);
+    durationSlider.onChanged?.call(800);
+    await tester.pump();
+    expect(find.text('800 ms'), findsOneWidget);
+
+    final amplitudeSliderFinder =
+        find.byKey(const Key('haptics_amplitude_slider'));
+    await tester.ensureVisible(amplitudeSliderFinder);
+    final Slider amplitudeSlider = tester.widget(amplitudeSliderFinder);
+    amplitudeSlider.onChanged?.call(220);
+    await tester.pump();
+    expect(find.text('220'), findsOneWidget);
+
+    final doubleAlertFinder = find.text('Double Alert');
+    await tester.ensureVisible(doubleAlertFinder);
+    expect(doubleAlertFinder, findsOneWidget);
+    expect(find.text('Heartbeat'), findsOneWidget);
+    expect(find.text('SOS Morse'), findsOneWidget);
+    expect(find.text('Quick Success Preset'), findsOneWidget);
+    expect(find.text('Progressive Buzz'), findsOneWidget);
+
+    final cancelFinder = find.text('Stop / Cancel Vibration');
+    await tester.ensureVisible(cancelFinder);
+    await tester.tap(cancelFinder);
+    await tester.pumpAndSettle();
+    expect(find.text('Cancelled active motor vibration.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'PedometerPage streams steps, resets session, updates status, and cancels on dispose',
+      (WidgetTester tester) async {
+    final stepController = StreamController<StepReading>.broadcast();
+    final statusController = StreamController<PedestrianReading>.broadcast();
+    addTearDown(() async {
+      await stepController.close();
+      await statusController.close();
+    });
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PedometerPage(
+          isDarkMode: false,
+          onToggleTheme: () {},
+          permissionRequester: () async => PermissionStatus.granted,
+          stepStream: stepController.stream,
+          pedestrianStream: statusController.stream,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Permission Granted'), findsOneWidget);
+    expect(find.byKey(const Key('pedometer_session_steps')), findsOneWidget);
+
+    // Emit initial boot reading (baseline = 1000 -> session = 0)
+    expect(stepController.hasListener, isTrue);
+    stepController.add((steps: 1000, timeStamp: DateTime(2026, 12, 30, 10, 0, 0)));
+    await tester.pumpAndSettle();
+    expect(find.text('Since Boot: 1000'), findsOneWidget);
+
+    // Emit +20 steps -> session = 20, distance = 15.0 m, burn = 0.8 kcal
+    stepController.add((steps: 1020, timeStamp: DateTime(2026, 12, 30, 10, 0, 5)));
+    await tester.pumpAndSettle();
+    expect(find.text('20'), findsOneWidget);
+    expect(find.text('Est. Distance: 15.0 m'), findsOneWidget);
+    expect(find.text('Est. Burn: 0.8 kcal'), findsOneWidget);
+
+    // Reset session counter back to 0
+    await tester.tap(find.text('Reset Session'));
+    await tester.pumpAndSettle();
+    expect(find.text('0'), findsOneWidget);
+
+    // Update pedestrian status
+    statusController
+        .add((status: 'walking', timeStamp: DateTime(2026, 12, 30, 10, 0, 6)));
+    await tester.pumpAndSettle();
+    expect(find.text('WALKING'), findsOneWidget);
+
+    statusController
+        .add((status: 'stopped', timeStamp: DateTime(2026, 12, 30, 10, 0, 9)));
+    await tester.pumpAndSettle();
+    expect(find.text('STOPPED'), findsOneWidget);
+
+    // Stream error shows graceful unavailable notice
+    stepController.addError('Sensor missing');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Step Count not available'), findsOneWidget);
+
+    // Unmount verifies subscriptions are cancelled cleanly
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(stepController.hasListener, isFalse);
+    expect(statusController.hasListener, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('PedometerPage handles denied permission gracefully',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: PedometerPage(
+          isDarkMode: false,
+          onToggleTheme: () {},
+          permissionRequester: () async => PermissionStatus.denied,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Permission Denied'), findsOneWidget);
+    expect(find.text('Request Permission'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('SensorsHubPage switches cleanly between Haptics and Step Counter',
+      (WidgetTester tester) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: SensorsHubPage(
+          isDarkMode: false,
+          onToggleTheme: () {},
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Sensors'), findsOneWidget);
+    expect(find.text('Device Vibrator Capabilities'), findsOneWidget);
+
+    await tester.tap(find.text('Step Counter'));
+    await tester.pumpAndSettle();
+    expect(find.text('Activity Recognition'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }
